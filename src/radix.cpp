@@ -67,6 +67,9 @@ VInt decodeRadixValue(QString value, bool *ok) {
     value.remove(0, 2);
     return value.toUInt(ok, 2);
   }
+  if (value.startsWith('-') && signedRegex.match(value).hasMatch()) {
+    return value.toInt(ok, 10);
+  }
   if (unsignedRegex.match(value).hasMatch()) {
     return value.toUInt(ok, 10);
   }
