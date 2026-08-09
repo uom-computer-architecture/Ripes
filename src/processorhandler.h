@@ -216,6 +216,17 @@ public:
   static void clock() { get()->_clock(); }
 
   /**
+   * @brief setMaxCycles / maxCyclesExceeded
+   * A deterministic, machine-independent alternative to the CLI's wall-clock
+   * --timeout: bounds run() to at most `cycles` clocks (0 = unbounded) and
+   * records whether that bound, rather than normal completion, is what
+   * stopped the run. Grading must be reproducible regardless of host load,
+   * which a wall-clock timeout cannot guarantee.
+   */
+  static void setMaxCycles(uint64_t cycles) { get()->m_maxCycles = cycles; }
+  static bool maxCyclesExceeded() { return get()->m_maxCyclesExceeded; }
+
+  /**
    * @brief stopRun
    * Sets the m_stopRunningFlag, and waits for any currently running
    * asynchronous run execution to finish.
@@ -373,12 +384,9 @@ private:
 
   QFutureWatcher<void> m_runWatcher;
   bool m_stopRunningFlag = false;
-
-  // Fast, thread-safe indicator that the processor is currently in a Run (as
-  // opposed to single-stepping). Checked on the per-cycle clocked-signal hot
-  // path to avoid cross-thread event posting during a run.
   std::atomic<bool> m_running{false};
-
+  uint64_t m_maxCycles = 0;
+  bool m_maxCyclesExceeded = false;
   std::mutex m_clockLock;
 
   /**

@@ -209,6 +209,7 @@ void ProcessorHandler::_clock() {
 void ProcessorHandler::_run() {
   ProcessorStatusManager::setStatusTimed("Running...");
   emit runStarted();
+  m_maxCyclesExceeded = false;
 
   // Start running through the VSRTL Widget interface
   m_runWatcher.setFuture(QtConcurrent::run([this] {
@@ -225,8 +226,11 @@ void ProcessorHandler::_run() {
 
     while (!(_checkBreakpoint() || m_currentProcessor->finished() ||
              m_stopRunningFlag)) {
-      // The loop condition has already established that the processor is not
-      // finished, so clock without a redundant finished() re-check.
+      if (m_maxCycles != 0 &&
+          m_currentProcessor->getCycleCount() >= m_maxCycles) {
+        m_maxCyclesExceeded = true;
+        break;
+      }
       m_currentProcessor->clockUnguarded();
     }
 
