@@ -7,6 +7,8 @@ namespace Ripes {
 
 bool SyscallManager::execute(SyscallID id) {
   if (!m_syscalls.contains(id)) {
+    if (SystemIO::isCLIMode())
+      return false;
     postToGUIThread([id] {
       if (auto reg = ProcessorHandler::currentISA()->syscallReg();
           reg.has_value()) {
