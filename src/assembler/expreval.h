@@ -20,9 +20,11 @@ using ExprEvalRes = Result<ExprEvalVT>;
  * mathematical expressions. Operators follow C-like precedence (lowest to
  * highest): '|', '&', '+ -', '* / %', '@', unary '-'. All binary operators
  * are left-associative; parentheses may be used to override precedence.
+ * If resolvedSymbols is provided, it records the symbols read.
  */
 ExprEvalRes evaluate(const Location &, const QString &,
-                     const AbsoluteSymbolMap *variables = nullptr);
+                     const AbsoluteSymbolMap *variables = nullptr,
+                     AbsoluteSymbolMap *resolvedSymbols = nullptr);
 
 /**
  * @brief couldBeExpression
