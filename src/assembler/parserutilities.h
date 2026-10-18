@@ -20,14 +20,14 @@ namespace Assembler {
  * [li, x10, 2*(3+4)] => [li, x10, 2*(3+4)].
  */
 Result<LineTokens> joinParentheses(const Location &location,
-                                   const QStringList &tokens);
+                                   const LineTokens &tokens);
 
 /**
  * @brief Quote-aware string tokenization.
  * separates tokens by either ' ', ',' or '\t' characters
  * and returns a list of those separated strings
  */
-Result<QStringList> tokenizeQuotes(const Location &location,
+Result<LineTokens> tokenizeQuotes(const Location &location,
                                    const QString &line);
 } // namespace Assembler
 } // namespace Ripes

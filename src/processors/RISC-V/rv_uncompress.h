@@ -2,6 +2,7 @@
 
 #include "VSRTL/core/vsrtl_component.h"
 #include "riscv.h"
+#include "assembler/matcher.h"
 
 namespace vsrtl {
 namespace core {
@@ -424,6 +425,8 @@ public:
   void setISA(const std::shared_ptr<ISAInfoBase> &isa) {
     m_cEnabled = isa->extensionEnabled("C");
     m_rv64 = isa->isaID() == ISA::RV64I;
+    m_matcher = std::make_unique<Assembler::Matcher>(isa->instructions());
+    m_validCompressed.clear();
   }
 
   Uncompress(const std::string &name, SimComponent *parent)
@@ -438,8 +441,17 @@ public:
 
     // only support 32 bit instructions
     exp_instr << [this] {
+      const auto value = instr.uValue();
+      if (m_cEnabled && (value & 3) != 3) {
+        const auto compressed = value & 0xffff;
+        auto [entry, inserted] = m_validCompressed.try_emplace(compressed, false);
+        if (inserted)
+          entry->second = !m_matcher->matchInstruction(compressed).isError();
+        if (!entry->second)
+          return compressed;
+      }
       bool pcInc4 = true;
-      return uncompressInstruction(instr.uValue(), m_cEnabled, m_rv64, pcInc4);
+      return uncompressInstruction(value, m_cEnabled, m_rv64, pcInc4);
     };
   }
 
@@ -450,6 +462,8 @@ public:
 private:
   bool m_cEnabled = false;
   bool m_rv64 = false;
+  std::unique_ptr<Assembler::Matcher> m_matcher;
+  std::map<VInt, bool> m_validCompressed;
 };
 
 } // namespace core

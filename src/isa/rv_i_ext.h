@@ -212,7 +212,7 @@ struct Instr : public RV_Instruction<InstrImpl> {
   struct Opcode
       : public OpcodeSet<OpPartOpcode<RVISA::OpcodeID::LOAD>,
                          OpPartFunct3<static_cast<unsigned>(funct3)>> {};
-  struct Fields : public FieldSet<RegRd, ImmCommon12, RegRs1> {};
+  struct Fields : public MemoryFieldSet<RegRd, ImmCommon12, RegRs1> {};
   using MemOperand = MemOperandSpec<1, 2>;
 };
 
@@ -363,7 +363,7 @@ struct Instr : public RV_Instruction<InstrImpl> {
   struct Opcode
       : public OpcodeSet<OpPartOpcode<RVISA::OpcodeID::STORE>,
                          OpPartFunct3<static_cast<unsigned>(funct3)>> {};
-  struct Fields : public FieldSet<RegRs2, ImmS, RegRs1> {};
+  struct Fields : public MemoryFieldSet<RegRs2, ImmS, RegRs1> {};
   using MemOperand = MemOperandSpec<1, 2>;
 };
 
