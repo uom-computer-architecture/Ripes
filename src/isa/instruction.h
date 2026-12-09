@@ -965,9 +965,10 @@ struct Instruction : public InstructionBase {
     }
 
     if (static_cast<unsigned>(tokens.tokens.size()) > numFields + 1) {
-      return Error(line, "Instruction '" + name() + "' expects " +
+      return Error(line, "'" + line.diagnosticOpcode() + "' takes " +
                              QString::number(numFields) +
-                             " arguments, but got " +
+                             (numFields == 1 ? " operand" : " operands") +
+                             ", but the line has " +
                              QString::number(tokens.tokens.size() - 1));
     }
 
