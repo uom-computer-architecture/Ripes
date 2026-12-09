@@ -958,6 +958,12 @@ struct Instruction : public InstructionBase {
       tokens.tokens = normalized.value();
     }
 
+    if constexpr (InstrImpl::Fields::memoryOperand) {
+      if (static_cast<unsigned>(tokens.tokens.size()) != numFields + 1)
+        return Error(line, "Invalid operands for '" + line.diagnosticOpcode() +
+                               "': expected " + InstrImpl::Fields::sourceSyntax());
+    }
+
     if (static_cast<unsigned>(tokens.tokens.size()) > numFields + 1) {
       return Error(line, "Instruction '" + name() + "' expects " +
                              QString::number(numFields) +
