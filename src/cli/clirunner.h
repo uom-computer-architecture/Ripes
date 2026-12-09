@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QObject>
 #include <memory>
+#include <tuple>
 
 namespace Ripes {
 
@@ -25,6 +26,19 @@ public:
 
 private:
   int validateInstructionRequirement();
+  int prepareCheckpoints();
+  void captureCheckpoint(AInt pc);
+  QVariantMap checkpointReport() const;
+  struct Checkpoint {
+    QString name;
+    std::optional<AInt> pc;
+    uint64_t visit = 1;
+    uint64_t seen = 0;
+    QString state = "missing_marker";
+    std::vector<std::tuple<QString, AInt, unsigned>> dumps;
+    QVariantMap memory;
+  };
+  std::vector<Checkpoint> m_checkpoints;
   QVariantMap instructionRequirement() const;
 
   /// Process the provided source file (assembling, compiling, loading, ...)

@@ -15,6 +15,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMap>
+#include <QRegularExpression>
+#include <limits>
 
 namespace Ripes {
 
@@ -75,7 +77,9 @@ CLIRunner::CLIRunner(const CLIModeOptions &options) : m_options(options) {
   SystemIO::setCLIInput();
 }
 
-CLIRunner::~CLIRunner() = default;
+CLIRunner::~CLIRunner() {
+  ProcessorHandler::setMemoryCheckpointObserver({});
+}
 
 /**
  * Instantiates the requested L1 instruction- and/or data-cache simulators and
@@ -139,6 +143,9 @@ int CLIRunner::run() {
   if (applyDataInit())
     return 1;
 
+  if (prepareCheckpoints())
+    return 1;
+
   if (runModel())
     return 1;
 
@@ -146,6 +153,140 @@ int CLIRunner::run() {
     return 1;
 
   return 0;
+}
+
+int CLIRunner::prepareCheckpoints() {
+  if (m_options.checkpoints.empty())
+    return 0;
+  auto invalid = [&](const QString &message, bool source = false) {
+    return fail({{"status", "input_error"},
+                 {"kind", source ? "invalid_checkpoint_source" : "invalid_checkpoint_config"},
+                 {"message", message}});
+  };
+  if (!m_options.jsonOutput || m_options.srcType != SourceType::Assembly)
+    return invalid("Checkpoints require --json and assembly source");
+  if (m_options.checkpoints.size() > 32)
+    return invalid("At most 32 checkpoints may be requested");
+
+  const QRegularExpression request(
+      "^([A-Za-z_][A-Za-z0-9_]{0,63})(?:@([1-9][0-9]{0,4}))?=(.+)$");
+  const QRegularExpression dump("^([A-Za-z_.$][A-Za-z0-9_.$]*)(?::([1-9][0-9]{0,3}))?$");
+  QMap<QString, AInt> symbols;
+  const auto program = ProcessorHandler::getProgram();
+  for (const auto &[address, symbol] : program->symbols)
+    symbols[symbol.v] = address;
+  unsigned totalWords = 0;
+  for (const auto &spec : m_options.checkpoints) {
+    const auto match = request.match(spec);
+    if (!match.hasMatch())
+      return invalid("Expected checkpoint name[@visit]=label[:words],...");
+    Checkpoint checkpoint;
+    checkpoint.name = match.captured(1);
+    for (const auto &previous : m_checkpoints)
+      if (previous.name == checkpoint.name)
+        return invalid("Checkpoint requested more than once: " + checkpoint.name);
+    if (!match.captured(2).isEmpty())
+      checkpoint.visit = match.captured(2).toULongLong();
+    if (checkpoint.visit > 10000)
+      return invalid("Checkpoint visit must be between 1 and 10000");
+    std::set<QString> labels;
+    for (const auto &entry : match.captured(3).split(',')) {
+      const auto memory = dump.match(entry);
+      if (!memory.hasMatch())
+        return invalid("Expected checkpoint memory label[:words]");
+      const QString label = memory.captured(1);
+      const unsigned words = memory.captured(2).isEmpty()
+                                 ? 1 : memory.captured(2).toUInt();
+      if (words > 256 || (totalWords += words) > 1024)
+        return invalid("Checkpoint memory is limited to 256 words per label and 1024 words total");
+      if (!labels.insert(label).second)
+        return invalid("Repeated checkpoint memory label: " + label);
+      if (!symbols.contains(label))
+        return fail({{"status", "input_error"}, {"kind", "unknown_symbol"},
+                     {"symbol", label}});
+      const AInt address = symbols[label];
+      const auto maxAddress = ProcessorHandler::currentISA()->bytes() == 4
+                                  ? uint64_t{0xffffffff} : std::numeric_limits<uint64_t>::max();
+      if (address > maxAddress - (uint64_t{words} * 4 - 1))
+        return invalid("Checkpoint memory range overflows the address space");
+      checkpoint.dumps.emplace_back(label, address, words);
+    }
+    m_checkpoints.push_back(std::move(checkpoint));
+  }
+
+  QFile source(m_options.src);
+  if (!source.open(QIODevice::ReadOnly))
+    return invalid("Cannot read checkpoint source");
+  const auto lines = QString::fromUtf8(source.readAll()).split('\n');
+  const QRegularExpression marker("^\\s*#\\s*@checkpoint\\s+([A-Za-z_][A-Za-z0-9_]{0,63})\\s*$");
+  const QRegularExpression markerPrefix("^\\s*#\\s*@checkpoint(?:\\s|$)");
+  QMap<QString, unsigned> markers;
+  for (qsizetype line = 0; line < lines.size(); ++line) {
+    const auto match = marker.match(lines[line]);
+    if (!match.hasMatch()) {
+      if (markerPrefix.match(lines[line]).hasMatch())
+        return invalid("Malformed checkpoint comment on line " + QString::number(line + 1), true);
+      continue;
+    }
+    const auto name = match.captured(1);
+    if (markers.contains(name))
+      return invalid("Duplicate checkpoint comment: " + name, true);
+    markers[name] = unsigned(line);
+  }
+  for (auto &checkpoint : m_checkpoints) {
+    if (!markers.contains(checkpoint.name))
+      continue;
+    const auto markerLine = markers[checkpoint.name];
+    unsigned nextLine = std::numeric_limits<unsigned>::max();
+    for (const auto &[pc, mappedLines] : program->sourceMapping)
+      for (const auto line : mappedLines)
+        if (line > markerLine && line < nextLine)
+          nextLine = line;
+    for (const auto &[pc, mappedLines] : program->sourceMapping)
+      if (mappedLines.contains(nextLine)) {
+        if (mappedLines.size() != 1)
+          return invalid("Ambiguous source mapping for checkpoint " + checkpoint.name, true);
+        // A pseudo-instruction can expand to several addresses. Bind to its first.
+        if (!checkpoint.pc || pc < *checkpoint.pc)
+          checkpoint.pc = pc;
+      }
+    if (!checkpoint.pc)
+      return invalid("Checkpoint has no following instruction: " + checkpoint.name, true);
+    checkpoint.state = "unreached";
+  }
+  if (!ProcessorHandler::getProcessor()->supportsMemoryCheckpoints())
+    return fail({{"status", "infrastructure_error"},
+                 {"kind", "checkpoint_observation_unsupported"},
+                 {"message", "This processor cannot provide ordered memory checkpoints"}});
+  ProcessorHandler::setMemoryCheckpointObserver(
+      [this](AInt pc) { captureCheckpoint(pc); });
+  return 0;
+}
+
+void CLIRunner::captureCheckpoint(AInt pc) {
+  for (auto &checkpoint : m_checkpoints) {
+    if (!checkpoint.pc || *checkpoint.pc != pc || checkpoint.state == "captured")
+      continue;
+    if (++checkpoint.seen != checkpoint.visit)
+      continue;
+    for (const auto &[label, address, words] : checkpoint.dumps) {
+      QVariantList values;
+      for (unsigned i = 0; i < words; ++i)
+        values.append(QString::number(ProcessorHandler::getMemory().readMemConst(address + i * 4, 4)));
+      checkpoint.memory[label] = values;
+    }
+    checkpoint.state = "captured";
+  }
+}
+
+QVariantMap CLIRunner::checkpointReport() const {
+  QVariantMap report;
+  for (const auto &checkpoint : m_checkpoints)
+    report[checkpoint.name] = QVariantMap{
+        {"state", checkpoint.state},
+        {"visit", QVariant::fromValue(checkpoint.visit)},
+        {"mem", checkpoint.memory}};
+  return report;
 }
 
 int CLIRunner::validateInstructionRequirement() {
@@ -435,6 +576,8 @@ int CLIRunner::runModel() {
     return fail({{"status", "timeout"}, {"timeout_ms", m_options.timeout}});
   }
 
+  ProcessorHandler::setMemoryCheckpointObserver({});
+
   return 0;
 }
 
@@ -475,6 +618,8 @@ int CLIRunner::postRun() {
         jsonOutput.insert(
             telemetry->key(),
             QJsonValue::fromVariant(telemetry->report(/*json=*/true)));
+    if (!m_options.checkpoints.empty())
+      jsonOutput.insert("checkpoints", QJsonValue::fromVariant(checkpointReport()));
     if (m_options.instructionRequirementEnabled)
       jsonOutput.insert("instruction_requirement",
                         QJsonValue::fromVariant(instructionRequirement()));

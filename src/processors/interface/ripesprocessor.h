@@ -226,6 +226,14 @@ public:
     return std::nullopt;
   }
 
+  /// Memory-only checkpoint boundary. Earlier stores have completed, and this
+  /// instruction has not accessed memory. Unlike fetch breakpoints, flushed
+  /// instructions never appear here. Models must opt in explicitly.
+  virtual bool supportsMemoryCheckpoints() const { return false; }
+  virtual std::optional<AInt> memoryCheckpointPc() const {
+    return std::nullopt;
+  }
+
   /**
    * @brief stageInfo
    * @param stageIndex

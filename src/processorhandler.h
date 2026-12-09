@@ -4,6 +4,7 @@
 #include <QFutureWatcher>
 #include <QObject>
 #include <atomic>
+#include <functional>
 #include <memory>
 
 #include "VSRTL/graphics/gallantsignalwrapper.h"
@@ -226,6 +227,12 @@ public:
   static void setMaxCycles(uint64_t cycles) { get()->m_maxCycles = cycles; }
   static bool maxCyclesExceeded() { return get()->m_maxCyclesExceeded; }
 
+  /// Called on the run worker before clocking a supported memory boundary.
+  /// Install/clear only while stopped. The observer must not mutate the model.
+  static void setMemoryCheckpointObserver(std::function<void(AInt)> observer) {
+    get()->m_memoryCheckpointObserver = std::move(observer);
+  }
+
   struct IllegalInstruction {
     AInt pc;
     VInt encoding;
@@ -406,6 +413,7 @@ private:
   vsrtl::VSRTLWidget *m_vsrtlWidget = nullptr;
 
   std::set<AInt> m_breakpoints;
+  std::function<void(AInt)> m_memoryCheckpointObserver;
   std::shared_ptr<Program> m_program;
 
   // Cached pointer to the loaded program's .text section, used by

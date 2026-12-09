@@ -187,6 +187,14 @@ public:
     }
   }
   AInt nextFetchedAddress() const override { return pc_src->out.uValue(); }
+  bool supportsMemoryCheckpoints() const override { return true; }
+  std::optional<AInt> memoryCheckpointPc() const override {
+    // ID occurs once, after fetch and before any instruction side effects.
+    if (control->getCurrentState() == FSMState::ID &&
+        isExecutableAddress(pc_old_reg->out.uValue()))
+      return pc_old_reg->out.uValue();
+    return std::nullopt;
+  }
   std::optional<RetiringInstructions> retiringInstructions() const override {
     if (!control->inLastState() ||
         !isExecutableAddress(pc_old_reg->out.uValue()))

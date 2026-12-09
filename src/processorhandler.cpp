@@ -264,6 +264,10 @@ void ProcessorHandler::_run() {
         if (m_illegalInstruction)
           break;
       }
+      if (m_memoryCheckpointObserver) {
+        if (const auto pc = m_currentProcessor->memoryCheckpointPc())
+          m_memoryCheckpointObserver(*pc);
+      }
       m_currentProcessor->clockUnguarded();
       if (m_recordRetiredInstructions && retiring)
         for (unsigned i = 0; i < retiring->count; ++i)
