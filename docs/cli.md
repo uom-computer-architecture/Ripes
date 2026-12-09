@@ -138,4 +138,46 @@ The existing wall-clock `status: timeout` reports `timeout_ms`. It establishes
 only that elapsed time expired, not an infinite loop or missing exit. It is
 distinct from `exit.reason: max_cycles`, the deterministic simulation bound.
 
+## Automatic memory checkpoints
+
+With assembly source and JSON output, repeat `--checkpoint` to inspect memory
+at named source locations while execution continues.
+
+```asm
+sw t1, 0(t0)
+# @checkpoint saved
+sw zero, 0(t0)
+```
+
+```sh
+Ripes --mode cli --t asm --src program.s --proc RV32_5S --json \
+  --checkpoint saved=buffer:4 --max-cycles 50000
+```
+
+The standalone comment binds to the first machine instruction of the next
+assembled source instruction. Snapshots contain earlier stores and exclude
+the marked instruction's memory access. Single-cycle models observe before
+clocking, multicycle models at decode, and single-issue pipelines at MEM.
+Flushed instructions are excluded. No instruction, cycle or register is added
+or changed. Memory is read through `readMemConst`.
+
+Use `saved@2=buffer:4,length` for the second visit. The default visit and word
+count are both 1. Memory words are unsigned 32-bit decimal strings. The JSON
+`checkpoints` object maps each requested name to `state`, `visit` and `mem`.
+States are `captured`, `missing_marker` and `unreached`. These reports describe
+observations only. The CLI does not evaluate expected values or award marks.
+
+Names are case-sensitive ASCII identifiers of at most 64 characters. Requests
+are limited to 32 names, 256 words per symbol, 1024 words total, and visits from
+1 to 10000. Existing time and cycle bounds still apply. Duplicate or malformed
+standalone marker comments and requested dangling markers return an
+`input_error` with kind `invalid_checkpoint_source`. Malformed requests return
+`invalid_checkpoint_config`. Missing memory symbols use `unknown_symbol`.
+
+Dual-issue and ISS models cannot currently provide this ordered boundary and
+return `infrastructure_error` when checkpoints are requested. Fetch breakpoints,
+register snapshots and syscall memory side effects are outside this contract.
+Source comments select observation locations and are not evidence of an
+algorithm or a fixed source placement.
+
 

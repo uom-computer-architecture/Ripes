@@ -151,6 +151,13 @@ void addCLIOptions(QCommandLineParser &parser, Ripes::CLIModeOptions &options) {
       "<label>[:<nwords>] (nwords defaults to 1). Implies --mem. Repeatable.",
       "label[:nwords]"));
 
+  parser.addOption(QCommandLineOption(
+      "checkpoint",
+      "Capture memory before the instruction following a standalone "
+      "# @checkpoint <name> comment. Format: name[@visit]=label[:words],... "
+      "Visit defaults to 1. Repeatable. Requires --json and assembly source.",
+      "name[@visit]=dumps"));
+
   // telemetry reporting
   parser.addOption(QCommandLineOption(
       "require-any-instruction",
@@ -455,6 +462,8 @@ bool parseCLIOptions(QCommandLineParser &parser, QString &errorMessage,
     }
     options.dataInit.push_back(dataInitEntry);
   }
+
+  options.checkpoints = parser.values("checkpoint");
 
   // Enable selected telemetry options. The cache telemetry is special-cased:
   // it is only meaningful when a cache has actually been configured, so it is

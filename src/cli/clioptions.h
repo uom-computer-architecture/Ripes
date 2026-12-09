@@ -36,6 +36,7 @@ struct CLIModeOptions {
   // Raw "<label>=<v1>,<v2>,..." entries from --datainit, applied as memory
   // writes after the program is loaded and before simulation starts.
   QStringList dataInit;
+  QStringList checkpoints;
 
   // Instruction requirements use canonical (expanded) machine mnemonics.
   bool instructionRequirementEnabled = false;

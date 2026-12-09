@@ -282,6 +282,12 @@ public:
         // clang-format on
   }
   AInt nextFetchedAddress() const override { return pc_src->out.uValue(); }
+  bool supportsMemoryCheckpoints() const override { return true; }
+  std::optional<AInt> memoryCheckpointPc() const override {
+    if (stageInfo({0, MEM}).stage_valid)
+      return exmem_reg->pc_out.uValue();
+    return std::nullopt;
+  }
   std::optional<RetiringInstructions> retiringInstructions() const override {
     if (!memwb_reg->valid_out.uValue() ||
         !isExecutableAddress(memwb_reg->pc_out.uValue()))
