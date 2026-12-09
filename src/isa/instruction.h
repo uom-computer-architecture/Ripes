@@ -969,8 +969,9 @@ struct Instruction : public InstructionBase {
     if constexpr (InstrImpl::Fields::memoryOperand) {
       // Preserve explicit parentheses even when whitespace separated the
       // offset from the base. Flat field syntax retains its own positions.
-      if (sourceTokens.tokens[3].sourcePart == Token::Part::Base ||
-          sourceTokens.tokens[3].sourcePart == Token::Part::Parenthesized) {
+      if (sourceTokens.tokens.size() > 3 &&
+          (sourceTokens.tokens[3].sourcePart == Token::Part::Base ||
+           sourceTokens.tokens[3].sourcePart == Token::Part::Parenthesized)) {
         sourceTokens.tokens[2].sourceOperand = 2;
         sourceTokens.tokens[2].sourcePart = Token::Part::Offset;
         sourceTokens.tokens[3].sourceOperand = 2;
