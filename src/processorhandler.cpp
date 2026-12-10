@@ -10,6 +10,7 @@
 #include "io/iomanager.h"
 
 #include "syscall/riscv_syscall.h"
+#include "syscall/systemio.h"
 
 #include <QMessageBox>
 #include <QtConcurrent/QtConcurrent>
@@ -203,6 +204,16 @@ void ProcessorHandler::_clock() {
 void ProcessorHandler::_run() {
   ProcessorStatusManager::setStatusTimed("Running...");
   emit runStarted();
+  m_maxCyclesExceeded = false;
+  m_returnToZeroPc.reset();
+  m_returnsToZero = 0;
+  m_instructionHistogram.clear();
+  m_illegalInstruction.reset();
+  m_instructionHistogramSupported =
+      m_recordRetiredInstructions &&
+      m_currentProcessor->retiringInstructions().has_value();
+  m_stopReason.clear();
+  m_stopSyscall = 0;
 
   // Start running through the VSRTL Widget interface
   m_runWatcher.setFuture(QtConcurrent::run([this] {
@@ -213,9 +224,46 @@ void ProcessorHandler::_run() {
       vsrtl_proc->setEnableSignals(false);
     }
 
+    // Legality is defined by the selected ISA's existing matcher. Cache only
+    // by captured encoding, never by PC: instruction memory can change.
+    std::map<VInt, bool> legalEncodings;
     while (!(_checkBreakpoint() || m_currentProcessor->finished() ||
              m_stopRunningFlag)) {
+      if (m_maxCycles != 0 &&
+          m_currentProcessor->getCycleCount() >= m_maxCycles) {
+        m_maxCyclesExceeded = true;
+        break;
+      }
+      const auto returnPc = SystemIO::isCLIMode()
+                                ? m_currentProcessor->returnToZeroPc()
+                                : std::nullopt;
+      const auto retiring =
+          (m_recordRetiredInstructions || SystemIO::isCLIMode())
+              ? m_currentProcessor->retiringInstructions()
+              : std::nullopt;
+      if (SystemIO::isCLIMode() && retiring) {
+        for (unsigned i = 0; i < retiring->count; ++i) {
+          const auto word = retiring->words[i];
+          auto [entry, inserted] = legalEncodings.try_emplace(word, false);
+          if (inserted)
+            entry->second = !_getAssembler()->instructionName(word).isEmpty();
+          if (!entry->second) {
+            m_illegalInstruction = IllegalInstruction{retiring->pcs[i], word};
+            break;
+          }
+        }
+        if (m_illegalInstruction)
+          break;
+      }
       m_currentProcessor->clock();
+      if (m_recordRetiredInstructions && retiring)
+        for (unsigned i = 0; i < retiring->count; ++i)
+          ++m_instructionHistogram[{retiring->pcs[i], retiring->words[i]}];
+      if (returnPc) {
+        if (!m_returnToZeroPc)
+          m_returnToZeroPc = returnPc;
+        ++m_returnsToZero;
+      }
     }
 
     if (vsrtl_proc) {
@@ -405,10 +453,11 @@ QString ProcessorHandler::_disassembleInstr(const AInt addr) const {
 }
 
 void ProcessorHandler::syscallTrap() {
+  unsigned int function = 0;
   auto futureWatcher = QFutureWatcher<bool>();
-  futureWatcher.setFuture(QtConcurrent::run([this] {
+  futureWatcher.setFuture(QtConcurrent::run([this, &function] {
     if (auto reg = _currentISA()->syscallReg(); reg.has_value()) {
-      const unsigned int function =
+      function =
           m_currentProcessor->getRegister(reg->file->regFileName(), reg->index);
       return m_syscallManager->execute(function);
     } else {
@@ -419,6 +468,16 @@ void ProcessorHandler::syscallTrap() {
   futureWatcher.waitForFinished();
   if (!futureWatcher.result()) {
     // Syscall handling failed, stop running processor
+    if (SystemIO::isCLIMode()) {
+      m_stopReason = "unsupported_syscall";
+      m_stopSyscall = function;
+    }
+    setStopRunFlag();
+  } else if (SystemIO::takeInputExhausted()) {
+    // Headless, a read that found no input would otherwise be retried or
+    // spun on forever; nothing will ever supply it.
+    m_stopReason = "input_requested";
+    m_stopSyscall = function;
     setStopRunFlag();
   }
 }

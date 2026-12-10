@@ -222,10 +222,28 @@ using ResolveSymbolFunc =
     std::function<Result<>(const Location &, Reg_T, Instr_T &, Reg_T)>;
 
 /** @brief A request to link a field of an instruction to a symbol. */
+/// "'add' needs a register as operand 3, but the line has only 2 operands".
+/// Operands are counted from 1, as a student reads the line; the encoder's
+/// field names and 0-based indices mean nothing to them.
+inline QString missingOperand(const TokenizedSrcLine &line, unsigned tokenIndex,
+                              const QString &kind) {
+  if (!line.sourceOpcode.isEmpty() && line.sourceOpcode != line.tokens.front())
+    return "'" + line.sourceOpcode + "' is missing " + kind;
+  const auto given = line.tokens.size() - 1;
+  return "'" + line.tokens.at(0) + "' needs " + kind + " as operand " +
+         QString::number(tokenIndex + 1) + ", but the line has " +
+         (given == 0 ? QString("no operands")
+                     : "only " + QString::number(given) +
+                           (given == 1 ? " operand" : " operands"));
+}
+
 struct FieldLinkRequest {
   ResolveSymbolFunc resolveSymbol;
   QString symbol = QString();
   QString relocation = QString();
+  /// True if the symbol's value is taken relative to the instruction's
+  /// address (branch and jump targets) rather than used as-is.
+  bool pcRelative = false;
 };
 
 /// Struct used to dynamically index OpParts
@@ -340,6 +358,11 @@ private:
       else
         return Result<>::def();
     }
+    static void describe(QStringList &kinds) {
+      IndexedField::describe(kinds);
+      if constexpr (sizeof...(NextFields) > 0)
+        NextIndexedFieldSet::describe(kinds);
+    }
     constexpr static bool decode(const Instr_T instruction, const Reg_T address,
                                  const ReverseSymbolMap &symbolMap,
                                  LineTokens &line) {
@@ -383,9 +406,29 @@ public:
   /// Returns the number of Fields in this set.
   constexpr static unsigned numFields() { return sizeof...(Fields); }
 
+  /// What each operand is, in order, for error messages: "register", ...
+  static QStringList describe() {
+    QStringList kinds;
+    if constexpr (sizeof...(Fields) > 0)
+      IndexedFields::describe(kinds);
+    return kinds;
+  }
+
+  static constexpr bool memoryOperand = false;
+  static QString sourceSyntax() { return describe().join(", "); }
+
 private:
   /// This calls all BitRanges' static assertions
   constexpr static BitRanges ranges{};
+};
+
+// Operand grouping belongs to the ISA definition, not to an opcode list in
+// either the parser or grader. The encoding has three fields; assembly has a
+// register and an offset(base-register) operand.
+template <template <unsigned> typename... Fields>
+struct MemoryFieldSet : public FieldSet<Fields...> {
+  static constexpr bool memoryOperand = true;
+  static QString sourceSyntax() { return "register, offset(base register)"; }
 };
 
 /**
@@ -410,15 +453,15 @@ struct Reg : public Field<tokenIndex, BitRangeSet<BitRange>> {
   static Result<> apply(const TokenizedSrcLine &line, Instr_T &instruction,
                         FieldLinkRequest &) {
     if (tokenIndex + 1 >= line.tokens.size()) {
-      return Error(line, "Required field '" +
-                             QString(RegImpl::getName().data()) + "' (index " +
-                             QString::number(tokenIndex) + ") not provided");
+      return Error(line, missingOperand(line, tokenIndex, "a register"));
     }
     const auto &regToken = line.tokens.at(tokenIndex + 1);
     bool success = false;
     unsigned regIndex = RegInfo().regNumber(regToken, success);
     if (!success) {
-      return Error(line, "Unknown register '" + regToken + "'");
+      QString msg = line.operandLocation(tokenIndex + 1) +
+                    " must be a register, but '" + regToken + "' is not one";
+      return Error(line, msg);
     }
 
     // Allow implementations to hook into verification.
@@ -429,6 +472,8 @@ struct Reg : public Field<tokenIndex, BitRangeSet<BitRange>> {
     instruction |= BitRange().apply(regIndex);
     return Result<>::def();
   }
+
+  static void describe(QStringList &kinds) { kinds << "register"; }
 
   // Implementation-specific hook for verification of apply-time register index.
   static Result<> verifyApply(const TokenizedSrcLine &, unsigned) {
@@ -639,12 +684,18 @@ struct ImmBase : public Field<tokenIndex, typename ImmParts::BitRanges> {
     return Result<>::def();
   }
 
+  static void describe(QStringList &kinds) {
+    kinds << (symbolType == SymbolType::Relative ? "label" : "number");
+  }
+
   /// Applies this immediate's encoding to the instruction.
   static Result<> apply(const TokenizedSrcLine &line, Instr_T &instruction,
                         FieldLinkRequest &linksWithSymbol) {
     if (tokenIndex + 1 >= line.tokens.size()) {
-      return Error(line, "Required immediate with field index '" +
-                             QString::number(tokenIndex) + "' not provided");
+      return Error(line, missingOperand(line, tokenIndex,
+                                        symbolType == SymbolType::Relative
+                                            ? "a label"
+                                            : "a number"));
     }
     bool success = false;
     const Token &immToken = line.tokens[tokenIndex + 1];
@@ -657,6 +708,7 @@ struct ImmBase : public Field<tokenIndex, typename ImmParts::BitRanges> {
       linksWithSymbol.resolveSymbol = applySymbolResolution;
       linksWithSymbol.symbol = immToken;
       linksWithSymbol.relocation = immToken.relocation();
+      linksWithSymbol.pcRelative = symbolType == SymbolType::Relative;
       return Result<>::def();
     }
 
@@ -788,12 +840,41 @@ struct Instruction : public InstructionBase {
         m_name(InstrImpl::NAME.data()) {}
 
   AssembleRes assemble(const TokenizedSrcLine &tokens) override {
+    const auto expected = InstrImpl::Fields::numFields();
+    if constexpr (InstrImpl::Fields::memoryOperand) {
+      if (tokens.tokens.size() != expected + 1)
+        return Error(tokens, "Invalid operands for '" +
+                                 tokens.diagnosticOpcode() + "': expected " +
+                                 InstrImpl::Fields::sourceSyntax());
+    }
+    if (tokens.tokens.size() > expected + 1) {
+      QString msg = "'" + tokens.diagnosticOpcode() + "' takes " +
+                    QString::number(expected) +
+                    (expected == 1 ? " operand" : " operands");
+      if (expected > 0)
+        msg += " (" + InstrImpl::Fields::describe().join(", ") + ")";
+      return Error(tokens, msg + ", but the line has " +
+                               QString::number(tokens.tokens.size() - 1));
+    }
     Instr_T instruction = 0;
     FieldLinkRequest linksWithSymbol;
 
+    auto sourceTokens = tokens;
+    if constexpr (InstrImpl::Fields::memoryOperand) {
+      // Preserve explicit parentheses even when whitespace separated the
+      // offset from the base. Flat field syntax retains its own positions.
+      if (sourceTokens.tokens[3].sourcePart == Token::Part::Base ||
+          sourceTokens.tokens[3].sourcePart == Token::Part::Parenthesized) {
+        sourceTokens.tokens[2].sourceOperand = 2;
+        sourceTokens.tokens[2].sourcePart = Token::Part::Offset;
+        sourceTokens.tokens[3].sourceOperand = 2;
+        sourceTokens.tokens[3].sourcePart = Token::Part::Base;
+      }
+    }
+
     InstrImpl::Opcode::apply(instruction, linksWithSymbol);
-    if (auto fieldRes =
-            InstrImpl::Fields::apply(tokens, instruction, linksWithSymbol);
+    if (auto fieldRes = InstrImpl::Fields::apply(sourceTokens, instruction,
+                                                 linksWithSymbol);
         fieldRes.isError()) {
       return std::get<Error>(fieldRes);
     }
